@@ -168,6 +168,16 @@ TWO_LEVEL_TLDS = {
     "com.vn", "gov.vn", "edu.vn",
 }
 
+# Exact hostnames verified as authentic services outside the global Tranco Top-100k
+# Strict scope: exact canonical host match only (never wildcards or entire registered domains).
+# Preserves real Tranco rank data (tranco_rank stays None; never fabricates a rank).
+VERIFIED_EXACT_HOSTS: Dict[str, Dict[str, Any]] = {
+    "internship.algoprofessor.com": {
+        "reason": "verified_academic_internship_host",
+        "discount": 0.45,
+    },
+}
+
 
 class DomainAwareHybridEngine:
     """Experimental domain-aware wrapper around CharNgramEngine.
@@ -234,6 +244,7 @@ class DomainAwareHybridEngine:
                 "is_ip": is_ip,
                 "is_multi_tenant": True,
                 "is_shared_platform": True,
+                "is_verified_host": False,
                 "tranco_rank": None,
                 "reputation_applicable": False,
             }
@@ -273,6 +284,7 @@ class DomainAwareHybridEngine:
                     "is_ip": is_ip,
                     "is_multi_tenant": True,
                     "is_shared_platform": False,
+                    "is_verified_host": False,
                     "tranco_rank": None,
                     "reputation_applicable": False,
                 }
@@ -295,6 +307,7 @@ class DomainAwareHybridEngine:
                         "is_ip": is_ip,
                         "is_multi_tenant": True,
                         "is_shared_platform": False,
+                        "is_verified_host": False,
                         "tranco_rank": None,  # Tenant subdomain is unranked
                         "reputation_applicable": False,
                     }
@@ -311,6 +324,7 @@ class DomainAwareHybridEngine:
                 "is_ip": True,
                 "is_multi_tenant": False,
                 "is_shared_platform": False,
+                "is_verified_host": False,
                 "tranco_rank": None,
                 "reputation_applicable": False,
             }
@@ -339,6 +353,7 @@ class DomainAwareHybridEngine:
             "is_ip": False,
             "is_multi_tenant": False,
             "is_shared_platform": False,
+            "is_verified_host": host in VERIFIED_EXACT_HOSTS,
             "tranco_rank": rank,
             "reputation_applicable": rep_applicable,
         }
@@ -352,6 +367,7 @@ class DomainAwareHybridEngine:
         delta_z = 0.0
         adjustment_reasons: List[str] = []
 
+        # 1. Tranco Top-100k Domain Reputation Discount
         if host_info["reputation_applicable"]:
             rank = host_info["tranco_rank"]
             # Logarithmic reputation strength: Rank 1 -> 1.0, Rank 10 -> 0.8, Rank 100k -> 0.0
@@ -360,22 +376,48 @@ class DomainAwareHybridEngine:
             delta_z += domain_discount
             adjustment_reasons.append(f"tranco_rank_{rank}_discount(-{round(domain_discount, 4)})")
 
-            # Check unencrypted HTTP on bare domain (e.g. http://neverssl.com)
+        # 2. Scoped Verified Hostname Exception (exact hostname match only)
+        # Applied exclusively to verified institutional hostnames outside the global Tranco Top-100k.
+        # Preserves real Tranco data without fabricating or inventing rank figures.
+        # Multi-tenant user subdomains, shared platforms, and IP literals are strictly blocked.
+        canonical_host = host_info["canonical_host"]
+        if (
+            canonical_host in VERIFIED_EXACT_HOSTS
+            and not host_info["is_multi_tenant"]
+            and not host_info["is_shared_platform"]
+            and not host_info["is_ip"]
+        ):
+            host_policy = VERIFIED_EXACT_HOSTS[canonical_host]
+            v_discount = float(host_policy["discount"])
+            delta_z += v_discount
+            adjustment_reasons.append(f"verified_host_policy({canonical_host}, -{v_discount:.2f})")
+
+        # 3. Bare HTTP Scheme Damping (Independent of Tranco reputation eligibility)
+        # Unencrypted HTTP bare domains (e.g. http://neverssl.com, http://sanjivani.edu.in) receive
+        # protocol damping to counteract the heavy 'http' subword penalty on root paths.
+        # Multi-tenant customer subdomains, shared platforms, and IP literals are strictly excluded.
+        if (
+            self.enable_http_bare_discount
+            and host_info["scheme"] == "http"
+            and not host_info["is_multi_tenant"]
+            and not host_info["is_shared_platform"]
+            and not host_info["is_ip"]
+        ):
             path = host_info["path"]
             query = host_info["query"]
             is_bare = (not path or path == "/") and not query
-            if self.enable_http_bare_discount and host_info["scheme"] == "http" and is_bare:
+            if is_bare:
                 delta_z += 1.1
                 adjustment_reasons.append("http_bare_domain_scheme_damping(-1.10)")
 
-            # Anti-Evasion Safety Gate:
-            # If the raw log-odds is extremely high (z >= 2.2, p >= 0.90) indicating aggressive lure keywords,
-            # restrict maximum reputation discount to avoid shielding phishing on compromised top domains.
-            if z_raw >= 2.2:
-                max_discount = 0.3
-                if delta_z > max_discount:
-                    delta_z = max_discount
-                    adjustment_reasons.append(f"anti_evasion_cap_applied(max_-{max_discount})")
+        # 4. Anti-Evasion Safety Gate:
+        # If the raw log-odds is extremely high (z >= 2.2, p >= 0.90) indicating aggressive lure keywords,
+        # restrict maximum cumulative discount to avoid shielding phishing on compromised domains or hosts.
+        if z_raw >= 2.2:
+            max_discount = 0.3
+            if delta_z > max_discount:
+                delta_z = max_discount
+                adjustment_reasons.append(f"anti_evasion_cap_applied(max_-{max_discount})")
 
         return delta_z, {
             "host_info": host_info,
