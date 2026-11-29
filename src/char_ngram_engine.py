@@ -132,3 +132,4 @@ class CharNgramEngine:
             "top_phishing_subwords": phish_tokens,
             "top_legitimate_subwords": legit_tokens,
         }
+
