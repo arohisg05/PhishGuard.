@@ -1,0 +1,40 @@
+{
+  "dataset_name": "Tranco Top-100k Research Ranking",
+  "provenance_url": "https://tranco-list.eu/top-1m.csv.zip",
+  "download_timestamp_utc": "2026-10-23T17:42:49.696168",
+  "http_etag": "\"18e0fad3141f0c80-9457d6\"",
+  "http_last_modified": "Thu, 22 Oct 2026 22:33:57 GMT",
+  "citation": "Victor Le Pochat, Tom Van Goethem, Samaneh Tajalizadeh, Wouter Joosen. NDSS 2019.",
+  "license_and_permitted_use": "Open access research dataset (CC BY 4.0), permitted for security research, benchmarking, and offline reputation scoring.",
+  "total_domains": 100000,
+  "rank_range": [
+    1,
+    100000
+  ],
+  "top_5_samples": [
+    {
+      "domain": "google.com",
+      "rank": 1
+    },
+    {
+      "domain": "cloudflare.com",
+      "rank": 2
+    },
+    {
+      "domain": "amazonaws.com",
+      "rank": 3
+    },
+    {
+      "domain": "facebook.com",
+      "rank": 4
+    },
+    {
+      "domain": "gstatic.com",
+      "rank": 5
+    }
+  ],
+  "last_sample": {
+    "domain": "serversmarket.gr",
+    "rank": 100000
+  }
+}
