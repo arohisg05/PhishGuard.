@@ -19,6 +19,22 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 
+RESERVED_RFC2606_DOMAINS = ("example.com", "example.org", "example.net")
+
+
+def _is_reserved_example_domain(registered_domain: Any, canonical_host: Any) -> bool:
+    """Return True if the host/domain is reserved for documentation or testing (RFC 2606)."""
+    reg = str(registered_domain or "").lower().strip(".")
+    host = str(canonical_host or "").lower().strip(".")
+    if reg in RESERVED_RFC2606_DOMAINS:
+        return True
+    if host in ("example", "test", "invalid", "localhost") or host.endswith(
+        (".example", ".test", ".invalid", ".localhost")
+    ):
+        return True
+    return False
+
+
 def validate_url(url: Any) -> Tuple[bool, str, str]:
     """Validate that the input is a well-formed HTTP/HTTPS URL with an explicit hostname.
 
@@ -121,6 +137,22 @@ def analyze_url(engine: Any, url: str) -> Dict[str, Any]:
                 "weight_contribution": float(item[1]),
             })
 
+    # Determine RFC 2606 reserved example/documentation domain status
+    is_reserved_example = _is_reserved_example_domain(
+        host_info.get("registered_domain"),
+        host_info.get("canonical_host"),
+    )
+
+    # Align log-odds adjustment sign with adjustment_reasons and z_adj = z_raw - delta_z
+    raw_delta_z = float(rep_telemetry.get("delta_z", 0.0))
+    signed_log_odds_adjustment = -raw_delta_z if raw_delta_z != 0.0 else 0.0
+    raw_log_odds = rep_telemetry.get("raw_log_odds")
+    adjusted_log_odds = (
+        round(float(raw_log_odds) - raw_delta_z, 4)
+        if raw_log_odds is not None
+        else None
+    )
+
     # Assemble structured, serializable output
     return {
         "status": "success",
@@ -139,8 +171,13 @@ def analyze_url(engine: Any, url: str) -> Dict[str, Any]:
             "is_shared_platform": bool(host_info.get("is_shared_platform", False)),
             "is_verified_host": bool(host_info.get("is_verified_host", False)),
             "is_ip": bool(host_info.get("is_ip", False)),
+            "is_reserved_example_domain": is_reserved_example,
             "reputation_applicable": bool(host_info.get("reputation_applicable", False)),
-            "log_odds_adjustment": float(rep_telemetry.get("delta_z", 0.0)),
+            "raw_log_odds": float(raw_log_odds) if raw_log_odds is not None else None,
+            "adjusted_log_odds": adjusted_log_odds,
+            "log_odds_adjustment": signed_log_odds_adjustment,
+            "log_odds_discount_magnitude": raw_delta_z,
+            "log_odds_formula": "z_adj = z_raw - delta_z (negative log_odds_adjustment reduces phishing risk)",
             "adjustment_reasons": list(rep_telemetry.get("adjustment_reasons", [])),
         },
         "top_phishing_subwords": top_phishing_tokens,
@@ -197,6 +234,10 @@ def inspect_domain(engine: Any, url: str) -> Dict[str, Any]:
     is_ip = bool(host_data.get("is_ip", False))
     is_verified = bool(host_data.get("is_verified_host", False))
     reputation_applicable = bool(host_data.get("reputation_applicable", False))
+    is_reserved_example = _is_reserved_example_domain(
+        host_data.get("registered_domain"),
+        host_data.get("canonical_host"),
+    )
 
     # Contextual note explaining reputation eligibility without bias against unranked sites
     if is_multi_tenant:
@@ -225,6 +266,12 @@ def inspect_domain(engine: Any, url: str) -> Dict[str, Any]:
             "does not imply malicious intent."
         )
 
+    if is_reserved_example:
+        reputation_context += (
+            " Note: This domain is reserved under RFC 2606 for documentation and testing; "
+            "synthetic URLs on this domain should be treated as test examples rather than real active phishing websites."
+        )
+
     return {
         "status": "success",
         "url": cleaned_url,
@@ -238,6 +285,7 @@ def inspect_domain(engine: Any, url: str) -> Dict[str, Any]:
         "is_multi_tenant": is_multi_tenant,
         "is_shared_platform": is_shared,
         "is_verified_host": is_verified,
+        "is_reserved_example_domain": is_reserved_example,
         "tranco_rank": int(tranco_rank) if tranco_rank is not None else None,
         "reputation_applicable": reputation_applicable,
         "reputation_context": reputation_context,
