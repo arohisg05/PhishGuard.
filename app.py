@@ -1,25 +1,26 @@
 """
-PhishGuard - Offline Phishing URL Detection Web Application
-------------------------------------------------------------
+PhishGuard - Phishing URL Detection Web Application
+---------------------------------------------------
 A clean, unified Streamlit interface powered by the Domain-Aware Hybrid Engine:
 - Lexical ML Model: L2-regularized Logistic Regression trained with Mini-Batch SGD
   on character 3-to-5-gram subword TF-IDF representations (models/experimental/model_char_ngram.json).
 - Domain Reputation Layer: Deterministic, Public Suffix List (PSL)-aware Tranco Top-100k
-  reputation scoring with tenant-boundary isolation and anti-evasion protections.
+  popularity telemetry with tenant-boundary isolation and anti-evasion protections.
 - AI Security Analyst: Gemini-powered conversational security assistant grounded in
   PhishGuard's local ML engine and domain reputation telemetry.
 
 Privacy & Safety:
 - Local ML and reputation analysis are performed offline.
-- Submitted URLs are NEVER visited, resolved via DNS, or contacted over the network.
 - When the AI Security Analyst is used, the submitted URL and relevant analysis evidence
-  are sent to Google's Gemini API for AI-generated explanations.
+  are sent to Google's Gemini API for AI-generated explanations, so the AI-assisted
+  workflow is not entirely offline.
 - The target website is never visited or contacted over the network.
 - Zero runtime dependencies on NumPy, pandas, or scikit-learn.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import sys
@@ -518,9 +519,9 @@ with st.expander("System Architecture & Privacy Specifications", expanded=False)
           discounts on user-controlled subdomains (`godaddysites.com`, `pages.dev`, `firebaseapp.com`), 
           and anti-evasion gates restrict discounts on aggressive credential-harvesting lures.
         * **Privacy Guarantee:** Local ML and reputation analysis are performed offline.
-          URLs and relevant evidence are sent to Google's Gemini API when the AI Analyst is used.
-          PhishGuard **never visits the target URL or downloads webpage content** over the network, so the 
-          target website is never visited or contacted over the network.
+          URLs and relevant evidence are sent to Google's Gemini API when the AI Analyst is used,
+          so the AI-assisted workflow is not entirely offline. PhishGuard never downloads webpage
+          content, and the target website is never visited or contacted over the network.
         """
     )
 
@@ -640,7 +641,7 @@ if "last_analysis" in st.session_state:
         st.metric(
             "Tranco Rank",
             tr_display,
-            help="Global DNS popularity ranking in Tranco Top-100k snapshot.",
+            help="Global DNS popularity ranking in the local Tranco Top-100k snapshot. Measures popularity, not safety or trustworthiness.",
         )
 
     # C. Visual Risk Progress Indicator
@@ -650,6 +651,14 @@ if "last_analysis" in st.session_state:
     )
 
     # D. Contextual Policy Explanation
+    reg_dom = str(host_data.get("registered_domain") or "").lower().strip(".")
+    canon_host = str(host_data.get("canonical_host") or "").lower().strip(".")
+    is_reserved_example = (
+        reg_dom in ("example.com", "example.org", "example.net")
+        or canon_host.endswith((".example", ".test", ".invalid", ".localhost"))
+        or canon_host in ("example", "test", "invalid", "localhost")
+    )
+
     if pred_class == 1 and raw_p >= engine.threshold:
         tranco_rank = host_data.get("tranco_rank")
         rank_str = (
@@ -658,14 +667,15 @@ if "last_analysis" in st.session_state:
             else "Not ranked in the Tranco list"
         )
         st.info(
-            f"Reputation Adjustment Applied: The raw lexical model initially estimated elevated risk ({raw_p * 100:.1f}%) "
-            f"due to sensitive tokens. Verified Tranco reputation for `{host_data['registered_domain']}` ({rank_str}) "
-            f"adjusted the score to {prob_phish * 100:.1f}%, preventing a false positive."
+            f"Popularity Adjustment Applied: The raw lexical model initially estimated elevated risk ({raw_p * 100:.1f}%) "
+            f"due to sensitive tokens. Local Tranco popularity telemetry for `{host_data['registered_domain']}` ({rank_str}) "
+            f"lowered the score to {prob_phish * 100:.1f}% (below the {engine.threshold * 100:.1f}% threshold). "
+            "Tranco rank reflects popularity, not proof of safety."
         )
     elif host_data["is_multi_tenant"]:
         st.warning(
             f"Tenant Isolation Enforced: `{host_data['registered_domain']}` is a multi-tenant hosting platform. "
-            "Customer subdomains do not inherit root platform reputation, ensuring lure pages cannot evade detection."
+            "Customer subdomains do not inherit root platform popularity, ensuring lure pages cannot evade detection."
         )
     elif host_data["is_shared_platform"]:
         st.warning(
@@ -675,9 +685,22 @@ if "last_analysis" in st.session_state:
     elif host_data["is_ip"]:
         st.warning("Raw IP Address: The URL uses a bare IP address rather than a registered domain name.")
     elif pred_class == 0:
-        st.warning("Phishing Indicators Detected: Elevated lexical subword risk without authoritative domain reputation.")
+        st.warning(
+            f"Phishing Indicators Detected: Calibrated risk ({prob_phish * 100:.1f}%) meets or exceeds "
+            f"the {engine.threshold * 100:.1f}% decision threshold."
+        )
     else:
-        st.success("Standard Legitimate Pattern: URL exhibits authentic subword structure consistent with trusted traffic.")
+        st.success(
+            f"Below Threshold: Calibrated risk ({prob_phish * 100:.1f}%) is below the {engine.threshold * 100:.1f}% "
+            "decision threshold. This is a statistical estimate, not a guarantee of safety."
+        )
+
+    if is_reserved_example:
+        st.caption(
+            f"ℹ️ **Reserved Example Domain (RFC 2606):** `{reg_dom or canon_host}` is reserved for documentation "
+            "and testing. Synthetic URLs on this domain should be treated as test examples rather than real, "
+            "active phishing websites. Its Tranco rank reflects global DNS query volume, not trustworthiness."
+        )
 
     # E. Technical Telemetry Details (Collapsible)
     with st.expander("Domain Reputation & Policy Details", expanded=True):
@@ -692,19 +715,34 @@ if "last_analysis" in st.session_state:
             st.markdown(f"**Tranco Popularity:**\n`{r_txt}`")
             st.markdown(f"**Scheme:**\n`{host_data['scheme'].upper()}`")
         with col_d3:
-            dz = rep_data["delta_z"]
-            st.markdown(f"**Log-Odds Adjustment (Δz):**\n`{dz:+.4f}`")
+            dz_discount = float(rep_data["delta_z"])
+            signed_dz = -dz_discount if dz_discount != 0.0 else 0.0
+            if dz_discount > 0.0:
+                st.markdown(f"**Log-Odds Adjustment (z_adj − z_raw):**\n`{signed_dz:+.4f}` *(reduces risk)*")
+            else:
+                st.markdown("**Log-Odds Adjustment (z_adj − z_raw):**\n`0.0000` *(none)*")
             if host_data["is_multi_tenant"]:
                 pol = "Multi-Tenant Isolated (0 Reputation)"
             elif host_data["is_shared_platform"]:
                 pol = "Shared Gateway (0 Reputation)"
             elif host_data["is_ip"]:
                 pol = "Raw IP (0 Reputation)"
+            elif host_data["is_verified_host"]:
+                pol = "Verified Host Policy Applied"
             elif host_data["reputation_applicable"]:
-                pol = "Verified Reputation Applied"
+                pol = "Tranco Popularity Discount Applied"
             else:
                 pol = "Standard Scoring (Unranked)"
             st.markdown(f"**Active Safety Policy:**\n`{pol}`")
+        raw_z = rep_data.get("raw_log_odds")
+        if raw_z is not None:
+            adj_z = float(raw_z) - dz_discount
+            reasons = rep_data.get("adjustment_reasons") or []
+            reason_txt = ", ".join(reasons) if reasons else "none"
+            st.caption(
+                f"Log-odds math: `z_adj = z_raw − Δz_discount` = `{float(raw_z):+.4f} − {dz_discount:.4f}` "
+                f"= `{adj_z:+.4f}` | Reasons: `{reason_txt}`"
+            )
 
     with st.expander("Subword Token Explainability (Lexical Model)", expanded=False):
         st.markdown(
@@ -728,10 +766,11 @@ if "last_analysis" in st.session_state:
 
     with st.expander("Security Advisory & Operational Notes", expanded=False):
         st.info(
-            "Security Advisory: PhishGuard evaluates lexical subwords and domain reputation telemetry offline. "
+            "Security Advisory: Local ML detection and Tranco popularity checks run offline on the host. "
+            "When the AI Security Analyst is used, the URL and relevant analysis evidence are sent to Google's Gemini API. "
             "Predictions are statistical estimates, not absolute guarantees of safety. "
             "The presence of HTTPS (`https://`) does not guarantee trustworthiness, and popular domains "
-            "do not guarantee that user-generated content hosted on them is safe. Never submit credentials on unverified pages."
+            "do not guarantee that hosted or user-generated content is safe. Never submit credentials on unverified pages."
         )
 
 # -----------------------------------------------------------------------------
@@ -739,9 +778,10 @@ if "last_analysis" in st.session_state:
 # -----------------------------------------------------------------------------
 st.markdown('<div class="section-title">🤖 AI Security Analyst Console</div>', unsafe_allow_html=True)
 st.caption(
-    "Grounds conversational analysis on PhishGuard's offline ML engine and Tranco reputation telemetry. "
+    "Grounds conversational analysis on PhishGuard's local ML engine and Tranco popularity telemetry. "
     "Local ML and reputation analysis are performed offline. "
-    "URLs and relevant evidence are sent to Google's Gemini API when the AI Analyst is used. "
+    "URLs and relevant evidence are sent to Google's Gemini API when the AI Analyst is used "
+    "(so the AI-assisted workflow is not entirely offline). "
     "The target website is never visited or contacted over the network."
 )
 
@@ -861,20 +901,27 @@ if history:
             with st.chat_message("assistant"):
                 if msg.get("status") == "error":
                     content_text = str(msg.get("content", ""))
+                    safe_content_html = html.escape(content_text)
+                    status_code = msg.get("status_code")
                     is_503 = (
-                        msg.get("status_code") == 503
-                        or "503" in content_text
-                        or "high demand" in content_text.lower()
-                        or "unavailable" in content_text.lower()
+                        status_code == 503
+                        or (
+                            status_code is None
+                            and (
+                                "http 503" in content_text.lower()
+                                or "high demand" in content_text.lower()
+                            )
+                        )
                     )
                     if is_503:
+                        safe_model_html = html.escape(str(msg.get("model", get_gemini_model())))
                         st.markdown(
                             f'<div class="service-notice-banner">'
                             f'<strong>⚠️ Gemini Service Temporary Notice (HTTP 503 - High Demand)</strong><br>'
-                            f'Google’s Gemini API reported that model <code>{msg.get("model", get_gemini_model())}</code> '
+                            f'Google’s Gemini API reported that model <code>{safe_model_html}</code> '
                             f'is currently experiencing high global traffic and temporary capacity spikes.<br><br>'
-                            f'<em>Independent ML Protection: PhishGuard’s local hybrid ML detector and Tranco domain reputation '
-                            f'above operate 100% offline and are fully functional.</em>'
+                            f'<em>Independent ML Protection: PhishGuard’s local hybrid ML detector and Tranco popularity '
+                            f'lookup above operate offline and remain fully functional.</em>'
                             f'</div>',
                             unsafe_allow_html=True,
                         )
@@ -882,8 +929,8 @@ if history:
                         st.markdown(
                             f'<div class="service-notice-banner">'
                             f'<strong>⚠️ AI Analyst Error</strong><br>'
-                            f'{content_text}<br><br>'
-                            f'<em>Independent ML Protection: PhishGuard’s local ML hybrid engine above remains 100% operational offline.</em>'
+                            f'{safe_content_html}<br><br>'
+                            f'<em>Independent ML Protection: PhishGuard’s local ML hybrid engine above remains operational offline.</em>'
                             f'</div>',
                             unsafe_allow_html=True,
                         )
