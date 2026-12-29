@@ -30,7 +30,10 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from src.char_ngram_engine import CharNgramEngine
+try:
+    from .char_ngram_engine import CharNgramEngine
+except (ImportError, ValueError):
+    from src.char_ngram_engine import CharNgramEngine
 
 # Multi-tenant cloud hosting platforms, PaaS, dynamic site builders, and customer-facing infrastructure
 # Subdomains on these platforms represent independent user tenants
