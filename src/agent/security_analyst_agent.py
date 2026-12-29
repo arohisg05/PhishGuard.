@@ -9,7 +9,8 @@ Guarantees:
 - Strictly allowlists tool execution (analyze_url and inspect_domain only).
 - Enforces an execution round limit to prevent runaway loops.
 - Rejects prompt injections and never executes arbitrary code.
-- Operates 100% offline at the tool layer (never visits or fetches URLs).
+- Local Python tools operate offline (never visit or fetch URLs); the agent sends
+  the user prompt and tool evidence to Google's Gemini API when invoked.
 """
 
 from __future__ import annotations
@@ -17,14 +18,24 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Dict, List, Optional
 
-from src.agent.agent_prompts import SYSTEM_INSTRUCTION
-from src.agent.agent_tools import analyze_url, inspect_domain
-from src.agent.gemini_client import (
-    DEFAULT_GEMINI_MODEL,
-    DEFAULT_TOOL_DECLARATIONS,
-    GeminiRESTClient,
-    GeminiRESTError,
-)
+try:
+    from .agent_prompts import SYSTEM_INSTRUCTION
+    from .agent_tools import analyze_url, inspect_domain
+    from .gemini_client import (
+        DEFAULT_GEMINI_MODEL,
+        DEFAULT_TOOL_DECLARATIONS,
+        GeminiRESTClient,
+        GeminiRESTError,
+    )
+except (ImportError, ValueError):
+    from src.agent.agent_prompts import SYSTEM_INSTRUCTION
+    from src.agent.agent_tools import analyze_url, inspect_domain
+    from src.agent.gemini_client import (
+        DEFAULT_GEMINI_MODEL,
+        DEFAULT_TOOL_DECLARATIONS,
+        GeminiRESTClient,
+        GeminiRESTError,
+    )
 
 ALLOWED_TOOLS = {
     "analyze_url": analyze_url,
